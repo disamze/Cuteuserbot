@@ -48,14 +48,14 @@ CMD_PREFIX = "."
 # Keep 26 characters in order from A to Z.
 # ----------------------------------------------------------
 CUSTOM_FONT_LOWER = "abcdefghijklmnopqrstuvwxyz"
-CUSTOM_FONT_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺᑌꪜꪝ乄Ⴤ乙"
 
 # ----------------------------------------------------------
 # DIRECT AUTO-REPLY TEXTS (No trigger words needed)
 # Empty "" lines are automatically ignored.
 # ----------------------------------------------------------
 AUTO_REPLY_MESSAGES: list[str] = [
-    BOL TO TERI DIDI KI CHUT TERE MUH ME RAGAD DU",
+    "BOL TO TERI DIDI KI CHUT TERE MUH ME RAGAD DU",
     "RANDI KE BACCHE TERI BHEN KI CHUT ME LODAA DAAL KE MASAL DUNGAA",
     "FAME LEGAA TERI BHEN KI CHUT PE THAPPAD MARU",
     "RANDI KE BACCHE TERI BHEN KI CHUT ME LODAA DAALU",
