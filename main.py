@@ -48,7 +48,7 @@ CMD_PREFIX = "."
 # Keep 26 characters in order from A to Z.
 # ----------------------------------------------------------
 CUSTOM_FONT_LOWER = "abcdefghijklmnopqrstuvwxyz"
-CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺᑌꪜꪝ乄Ⴤ乙"
+CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺ†ᑌꪜꪝ乄Ⴤ乙"
 
 # ----------------------------------------------------------
 # DIRECT AUTO-REPLY TEXTS (No trigger words needed)
