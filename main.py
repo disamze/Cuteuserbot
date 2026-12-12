@@ -2008,6 +2008,81 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
             f"• **Already In:** `{already}`\n"
             f"• **Failed / Expired:** `{failed}`"
         )
+        @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purgeid(?:\s+(all|\d+))?$"))
+    async def purge_all_ids_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can purge across all logged-in accounts.")
+
+        arg = (event.pattern_match.group(1) or "").lower()
+        replied = await event.get_reply_message()
+        if not arg and not replied:
+            return await event.edit(
+                "Usage: `.purgeid <number>`, `.purgeid all`, or reply to a message with `.purgeid`."
+            )
+        if arg.isdigit() and int(arg) <= 0:
+            return await event.edit("Provide a number greater than 0.")
+
+        chat_id = event.chat_id
+        cmd_msg_id = event.id
+        await event.edit(f"Purging messages across `{len(ACTIVE_CLIENTS)}` ID(s)...")
+
+        async def _purge_for_account(uid: int, info: dict) -> int:
+            c: TelegramClient = info["client"]
+            if not c.is_connected():
+                return 0
+            deleted = 0
+            try:
+                if arg == "all":
+                    batch = []
+                    async for msg in c.iter_messages(chat_id, from_user="me"):
+                        batch.append(msg.id)
+                        if len(batch) >= 100:
+                            await _fire_and_ignore_flood(c.delete_messages(chat_id, batch, revoke=True))
+                            deleted += len(batch)
+                            batch.clear()
+                    if batch:
+                        await _fire_and_ignore_flood(c.delete_messages(chat_id, batch, revoke=True))
+                        deleted += len(batch)
+                elif arg.isdigit():
+                    limit_n = int(arg)
+                    fetch_limit = limit_n + 1 if uid == account_id else limit_n
+                    msg_ids = [
+                        msg.id
+                        async for msg in c.iter_messages(chat_id, from_user="me", limit=fetch_limit)
+                        if msg.id != cmd_msg_id
+                    ][:limit_n]
+                    for i in range(0, len(msg_ids), 100):
+                        chunk = msg_ids[i : i + 100]
+                        await _fire_and_ignore_flood(c.delete_messages(chat_id, chunk, revoke=True))
+                        deleted += len(chunk)
+                elif replied:
+                    msg_ids = [
+                        msg.id
+                        async for msg in c.iter_messages(chat_id, from_user="me", min_id=replied.id - 1)
+                        if msg.id != cmd_msg_id
+                    ]
+                    for i in range(0, len(msg_ids), 100):
+                        chunk = msg_ids[i : i + 100]
+                        await _fire_and_ignore_flood(c.delete_messages(chat_id, chunk, revoke=True))
+                        deleted += len(chunk)
+            except Exception:
+                pass
+            return deleted
+
+        counts = await asyncio.gather(
+            *(_purge_for_account(uid, info) for uid, info in list(ACTIVE_CLIENTS.items()))
+        )
+        total_deleted = sum(counts)
+        summary = f"Purged `{total_deleted}` messages across `{len(ACTIVE_CLIENTS)}` ID(s)."
+
+        try:
+            await event.edit(summary)
+            await asyncio.sleep(3)
+            await event.delete()
+        except Exception:
+            done = await client.send_message(chat_id, summary)
+            await asyncio.sleep(3)
+            await done.delete()
     # --- AUTO-FONT (NORMAL TEXT) & AFK RESET ---
     @client.on(events.NewMessage(outgoing=True))
     async def auto_font_and_afk_reset(event):
