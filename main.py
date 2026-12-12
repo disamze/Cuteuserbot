@@ -1,0 +1,1507 @@
+import ast
+import asyncio
+import logging
+import operator
+import os
+import random
+import re
+import string
+import time
+from aiohttp import ClientSession, web
+from telethon import TelegramClient, events, functions, types
+from telethon.errors import (
+    AuthKeyUnregisteredError,
+    ChatWriteForbiddenError,
+    FloodWaitError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    PhoneNumberInvalidError,
+    SessionPasswordNeededError,
+    SlowModeWaitError,
+    UserDeactivatedBanError,
+)
+from telethon.sessions import StringSession
+
+# ==========================================================
+# 1. CONFIGURATION, MULTI-SESSION ENVS & CUSTOM FONT
+# ==========================================================
+API_ID = int(os.environ.get("API_ID", 0))
+API_HASH = os.environ.get("API_HASH", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+OWNER_ID = int(os.environ.get("OWNER_ID", 0))
+PORT = int(os.environ.get("PORT", 8080))
+RENDER_EXTERNAL_URL = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
+
+# Multi-Account Session Environment Variables (Add as many IDs as you want in Render)
+STRING_SESSION = os.environ.get("STRING_SESSION", "")
+STRING_SESSION_1 = os.environ.get("STRING_SESSION_1", "")
+STRING_SESSION_2 = os.environ.get("STRING_SESSION_2", "")
+STRING_SESSION_3 = os.environ.get("STRING_SESSION_3", "")
+STRING_SESSION_4 = os.environ.get("STRING_SESSION_4", "")
+STRING_SESSION_5 = os.environ.get("STRING_SESSION_5", "")
+STRING_SESSION_6 = os.environ.get("STRING_SESSION_6", "")
+STRING_SESSION_7 = os.environ.get("STRING_SESSION_7", "")
+STRING_SESSION_8 = os.environ.get("STRING_SESSION_8", "")
+STRING_SESSION_9 = os.environ.get("STRING_SESSION_9", "")
+STRING_SESSION_10 = os.environ.get("STRING_SESSION_10", "")
+
+# Set True so your alternate IDs / other users can also log in via /login
+ALLOW_MULTI_LOGIN: bool = True
+
+DEVELOPER = "𝓐𝓭𝓲𝓽𝓲"
+BOT_NAME = "𝓐𝓭𝓲𝓽𝓲 𝓤𝓼𝓮𝓻𝓫𝓸𝓽"
+CMD_PREFIX = "."
+
+# ----------------------------------------------------------
+# YOUR CUSTOM FONT CHARACTERS (26 chars A-Z)
+# ----------------------------------------------------------
+CUSTOM_FONT_LOWER = "abcdefghijklmnopqrstuvwxyz"
+CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺᑌꪊꪜꪝ乄Ⴤ乙"
+
+# ----------------------------------------------------------
+# DIRECT AUTO-REPLY TEXTS (No trigger words needed)
+# Empty "" lines are automatically ignored.
+# ----------------------------------------------------------
+AUTO_REPLY_MESSAGES: list[str] = [
+    "",
+    "",
+    "",
+    "",
+]
+
+# "cycle" -> sends in order and loops | "random" -> picks randomly
+AUTO_REPLY_MODE: str = "cycle"
+
+# Default parallel workers for .sspam / .rsspam (1–15)
+DEFAULT_SUPER_SPAM_WORKERS: int = 6
+
+# ==========================================================
+# 2. UNICODE FONT ENGINE (CUSTOM + 20 BUILT-IN STYLES)
+# ==========================================================
+_MENTION_RE = re.compile(r"((?<![A-Za-z0-9_])@[A-Za-z0-9_]+)")
+_ASCII_RUN_RE = re.compile(r"[A-Za-z0-9]+(?:[ \t.,!?;:'\"-]+[A-Za-z0-9]+)*")
+
+
+def _make_range_map(upper_start: int, lower_start: int, digit_start: int | None = None) -> dict[int, str]:
+    mapping = {}
+    for i, ch in enumerate(string.ascii_uppercase):
+        mapping[ord(ch)] = chr(upper_start + i)
+    for i, ch in enumerate(string.ascii_lowercase):
+        mapping[ord(ch)] = chr(lower_start + i)
+    if digit_start is not None:
+        for i, ch in enumerate(string.digits):
+            mapping[ord(ch)] = chr(digit_start + i)
+    return mapping
+
+
+def _make_str_map(upper: str = "", lower: str = "", digits: str = "") -> dict[int, str]:
+    mapping = {}
+    if upper:
+        for src, dst in zip(string.ascii_uppercase, upper):
+            mapping[ord(src)] = dst
+    if lower:
+        for src, dst in zip(string.ascii_lowercase, lower):
+            mapping[ord(src)] = dst
+    if digits:
+        for src, dst in zip(string.digits, digits):
+            mapping[ord(src)] = dst
+    return mapping
+
+
+def _build_custom_font_map(upper_str: str, lower_str: str) -> dict[int, str]:
+    effective_lower = (
+        upper_str
+        if (lower_str == string.ascii_lowercase and upper_str != string.ascii_uppercase)
+        else lower_str
+    )
+    return _make_str_map(upper=upper_str, lower=effective_lower)
+
+
+_BUBBLE_MAP = _make_range_map(0x24B6, 0x24D0)
+_BUBBLE_MAP[ord("0")] = "⓪"
+for _i in range(1, 10):
+    _BUBBLE_MAP[ord(str(_i))] = chr(0x2460 + _i - 1)
+
+_DARK_BUBBLE_CHARS = "🅐🅑🅒🅓🅔🅕🅖🅗🅘🅙🅚🅛🅜🅝🅞🅟🅠🅡🅢🅣🅤🅥🅦🅧🅨🅩"
+_SQUARE_CHARS = "🄰🄱🄲🄳🄴🄵🄶🄷🄸🄹🄺🄻🄼🄽🄾🄿🅀🅁🅂🅃🅄🅅🅆🅇🅈🅉"
+_DARK_SQUARE_CHARS = "🅰🅱🅲🅳🅴🅵🅶🅷🅸🅹🅺🅻🅼🅽🅾🅿🆀🆁🆂🆃🆄🆅🆆🆇🆈🆉"
+
+FONT_TABLES: dict[str, dict[int, str]] = {
+    "custom": _build_custom_font_map(CUSTOM_FONT_UPPER, CUSTOM_FONT_LOWER),
+    "script": _make_range_map(0x1D4D0, 0x1D4EA),
+    "cursive": _make_str_map(
+        upper="𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵",
+        lower="𝒶𝒷𝒸𝒹ℯ𝒻ℊ𝒽𝒾𝒿𝓀𝓁𝓂𝓃ℴ𝓅𝓆𝓇𝓈𝓉𝓊𝓋𝓌𝓍𝓎𝓏",
+    ),
+    "bold": _make_range_map(0x1D400, 0x1D41A, 0x1D7CE),
+    "bolditalic": _make_range_map(0x1D468, 0x1D482),
+    "sans": _make_range_map(0x1D5D4, 0x1D5EE, 0x1D7EC),
+    "sansitalic": _make_range_map(0x1D63C, 0x1D656),
+    "mono": _make_range_map(0x1D670, 0x1D68A, 0x1D7F6),
+    "fraktur": _make_range_map(0x1D56C, 0x1D586),
+    "gothic": _make_str_map(
+        upper="𝔄𝔅ℭ𝔇𝔈𝔉𝔊ℌℑ𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔ℜ𝔖𝔗𝔘𝔙𝔚𝔛𝔜ℨ",
+        lower="𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷",
+    ),
+    "double": _make_str_map(
+        upper="𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ",
+        lower="𝕒𝕓𝕔𝕕𝕖𝕗𝕘𝕙𝕚𝕛𝕜𝕝𝕞𝕟𝕠𝕡𝕢𝕣𝕤𝕥𝕦𝕧𝕨𝕩𝕪𝕫",
+        digits="𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡",
+    ),
+    "wide": _make_range_map(0xFF21, 0xFF41, 0xFF10),
+    "bubble": _BUBBLE_MAP,
+    "darkbubble": _make_str_map(upper=_DARK_BUBBLE_CHARS, lower=_DARK_BUBBLE_CHARS),
+    "square": _make_str_map(upper=_SQUARE_CHARS, lower=_SQUARE_CHARS),
+    "darksquare": _make_str_map(upper=_DARK_SQUARE_CHARS, lower=_DARK_SQUARE_CHARS),
+    "smallcaps": _make_str_map(lower="ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ"),
+    "tiny": _make_str_map(
+        upper="ᴬᴮᶜᴰᴱᶠᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾQᴿˢᵀᵁⱽᵂˣʸᶻ",
+        lower="ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖᵠʳˢᵗᵘᵛʷˣʸᶻ",
+        digits="⁰¹²³⁴⁵⁶⁷⁸⁹",
+    ),
+}
+
+_FLIP_MAP = _make_str_map(
+    upper="∀qƆpƎℲפHIſʞ˥WNOԀQɹS┴∩ΛMX⅄Z",
+    lower="ɐqɔpǝɟƃɥᴉɾʞlɯuodbɹsʇnʌʍxʎz",
+    digits="0ƖᄅƐㄣϛ9ㄥ86",
+)
+
+SPECIAL_FONTS = ("strike", "underline", "flip")
+ALL_FONT_NAMES = list(FONT_TABLES.keys()) + list(SPECIAL_FONTS)
+
+
+def _style_segment(segment: str, style: str) -> str:
+    if style == "strike":
+        return "".join(ch + "\u0336" if (ch.isascii() and not ch.isspace()) else ch for ch in segment)
+    if style == "underline":
+        return "".join(ch + "\u0332" if (ch.isascii() and not ch.isspace()) else ch for ch in segment)
+    if style == "flip":
+        return _ASCII_RUN_RE.sub(lambda m: m.group(0).translate(_FLIP_MAP)[::-1], segment)
+    table = FONT_TABLES.get(style)
+    return segment.translate(table) if table else segment
+
+
+def convert_font(text: str, style: str = "custom") -> str:
+    """Applies font styling while keeping @username tags and emojis untouched."""
+    style = style.lower()
+    if style not in FONT_TABLES and style not in SPECIAL_FONTS:
+        return text
+
+    parts = _MENTION_RE.split(text)
+    out = []
+    for idx, part in enumerate(parts):
+        if not part:
+            continue
+        if idx % 2 == 1:
+            out.append(part)
+        else:
+            out.append(_style_segment(part, style))
+    return "".join(out)
+
+
+def get_font_preview(sample: str = "Aditi") -> str:
+    return "\n".join(f"• `{name}` → {convert_font(sample, name)}" for name in ALL_FONT_NAMES)
+
+
+# ==========================================================
+# 3. MULTI-ACCOUNT REGISTRY & SHARED STATE
+# ==========================================================
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+log = logging.getLogger("AditiUserbot")
+
+# {user_id: {"client": TelegramClient, "session": str, "task": asyncio.Task, "name": str, "env_key": str, "last_heartbeat": float}}
+ACTIVE_CLIENTS: dict[int, dict] = {}
+
+STATE = {
+    "start_time": time.time(),
+    "reconnect_count": 0,
+    # Font Settings (Applies to normal text, auto-reply, and spam)
+    "font_enabled": True,
+    "font_style": "custom",
+    "font_on_autoreply": True,
+    "font_on_spam": True,
+    "pre_styled_cache": {},  # {text: expiry_monotonic} so multi-ID messages never get double-edited
+    # Spam & Super Spam
+    "spam_active": False,
+    "spam_tasks": [],
+    "super_spam_workers": DEFAULT_SUPER_SPAM_WORKERS,
+    # Instant Target Auto-Reply
+    "ar_messages": [m.strip() for m in AUTO_REPLY_MESSAGES if m.strip()],
+    "ar_mode": AUTO_REPLY_MODE if AUTO_REPLY_MODE in ("cycle", "random") else "cycle",
+    "ar_users": set(),         # Global target user IDs across all logged-in accounts
+    "ar_user_custom": {},      # {target_uid: custom_text}
+    "ar_user_index": {},       # {(account_uid, target_uid): next_idx}
+    "ar_dm_all": False,
+    # Auto-React
+    "autoreact_global": False,
+    "autoreact_emoji": "❤️",
+    "autoreact_chats": {},
+    "autoreact_users": {},
+    # AFK
+    "afk_enabled": False,
+    "afk_reason": "",
+    "afk_since": 0.0,
+    "afk_notified": set(),
+}
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.Mod: operator.mod,
+    ast.USub: operator.neg,
+}
+
+
+def _mark_pre_styled(text: str, ttl: float = 6.0) -> None:
+    now = time.monotonic()
+    cache = STATE["pre_styled_cache"]
+    if len(cache) > 200:
+        expired = [k for k, exp in cache.items() if exp < now]
+        for k in expired:
+            cache.pop(k, None)
+    cache[text] = now + ttl
+
+
+def _is_pre_styled(text: str) -> bool:
+    exp = STATE["pre_styled_cache"].get(text)
+    if not exp:
+        return False
+    if time.monotonic() <= exp:
+        return True
+    STATE["pre_styled_cache"].pop(text, None)
+    return False
+
+
+def _safe_eval_math(expr: str):
+    def _eval(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            return _SAFE_OPS[type(node.op)](_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+            return _SAFE_OPS[type(node.op)](_eval(node.operand))
+        raise ValueError("Unsupported expression")
+
+    return _eval(ast.parse(expr, mode="eval").body)
+
+
+def _format_uptime(seconds: float) -> str:
+    secs = int(seconds)
+    days, secs = divmod(secs, 86400)
+    hours, secs = divmod(secs, 3600)
+    mins, secs = divmod(secs, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if mins:
+        parts.append(f"{mins}m")
+    parts.append(f"{secs}s")
+    return " ".join(parts)
+
+
+def _apply_font_if_enabled(text: str, toggle_key: str) -> str:
+    if not text:
+        return text
+    if STATE["font_enabled"] and STATE.get(toggle_key, True):
+        styled = convert_font(text, STATE["font_style"])
+        _mark_pre_styled(styled)
+        return styled
+    _mark_pre_styled(text)
+    return text
+
+
+def _next_auto_reply_text(account_id: int, target_uid: int) -> str:
+    if target_uid in STATE["ar_user_custom"]:
+        raw = STATE["ar_user_custom"][target_uid]
+    else:
+        msgs = STATE["ar_messages"]
+        if not msgs:
+            return ""
+        if STATE["ar_mode"] == "random":
+            raw = random.choice(msgs)
+        else:
+            key = (account_id, target_uid)
+            idx = STATE["ar_user_index"].get(key, 0) % len(msgs)
+            STATE["ar_user_index"][key] = idx + 1
+            raw = msgs[idx]
+    return _apply_font_if_enabled(raw, "font_on_autoreply")
+
+
+async def _fire_and_ignore_flood(coro) -> None:
+    try:
+        await coro
+    except FloodWaitError:
+        pass
+    except Exception:
+        pass
+
+
+# ==========================================================
+# 4. SUPER SPAM ENGINE (CONCURRENT + FLOODWAIT HANDLER)
+# ==========================================================
+async def _interruptible_sleep(seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while STATE["spam_active"]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(0.25, remaining))
+
+
+async def run_super_spam(
+    client: TelegramClient,
+    chat_id: int,
+    payload,
+    count: int,
+    workers: int | None = None,
+    reply_to: int | None = None,
+) -> dict[str, int]:
+    worker_count = max(1, min(workers or STATE["super_spam_workers"], count, 15))
+    remaining = count
+    sent = 0
+    flood_hits = 0
+
+    flood_gate = asyncio.Event()
+    flood_gate.set()
+    flood_lock = asyncio.Lock()
+    abort_flag = False
+
+    async def _worker() -> None:
+        nonlocal remaining, sent, flood_hits, abort_flag
+        while STATE["spam_active"] and not abort_flag:
+            await flood_gate.wait()
+            if not STATE["spam_active"] or abort_flag or remaining <= 0:
+                break
+
+            remaining -= 1
+            try:
+                await client.send_message(chat_id, payload, reply_to=reply_to)
+                sent += 1
+            except (FloodWaitError, SlowModeWaitError) as err:
+                remaining += 1
+                flood_hits += 1
+                wait_sec = err.seconds + 0.5
+                async with flood_lock:
+                    if flood_gate.is_set() and STATE["spam_active"]:
+                        flood_gate.clear()
+                        log.warning(
+                            "SuperSpam hit %s (%ss). Pausing %s workers...",
+                            type(err).__name__,
+                            err.seconds,
+                            worker_count,
+                        )
+                        try:
+                            await _interruptible_sleep(wait_sec)
+                        finally:
+                            flood_gate.set()
+            except ChatWriteForbiddenError:
+                abort_flag = True
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("SuperSpam worker error: %s", exc)
+                await asyncio.sleep(0.1)
+
+    STATE["spam_active"] = True
+    tasks = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+    try:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+
+
+def _stop_all_spam() -> None:
+    STATE["spam_active"] = False
+    for task in list(STATE["spam_tasks"]):
+        if task and not task.done():
+            task.cancel()
+    STATE["spam_tasks"].clear()
+
+
+# ==========================================================
+# 5. USERBOT COMMANDS & MULTI-ID MASTER CONTROLLER
+# ==========================================================
+def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
+    client.flood_sleep_threshold = 0
+    p = "\\" + CMD_PREFIX
+
+    def is_master() -> bool:
+        return account_id == OWNER_ID
+
+    # --- AUTO-FONT (NORMAL TEXT) & AFK RESET ---
+    @client.on(events.NewMessage(outgoing=True))
+    async def auto_font_and_afk_reset(event):
+        text = event.raw_text or ""
+
+        if STATE["afk_enabled"] and not text.startswith(f"{CMD_PREFIX}afk"):
+            elapsed = _format_uptime(time.time() - STATE["afk_since"])
+            STATE["afk_enabled"] = False
+            STATE["afk_reason"] = ""
+            STATE["afk_notified"].clear()
+            notice = await event.respond(f"Back online after `{elapsed}`.")
+            await asyncio.sleep(4)
+            await notice.delete()
+
+        if _is_pre_styled(text):
+            return
+
+        if (
+            not STATE["font_enabled"]
+            or STATE["spam_active"]
+            or event.sticker
+            or not text
+            or text.startswith(CMD_PREFIX)
+            or event.forward
+        ):
+            return
+
+        styled = convert_font(text, STATE["font_style"])
+        if styled != text:
+            asyncio.create_task(_fire_and_ignore_flood(event.edit(styled)))
+
+    # --- FONT CONTROLS (.font, .setfont, .fontar, .fontspam) ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}font(?:\s+(.*))?$"))
+    async def font_cmd(event):
+        arg = (event.pattern_match.group(1) or "").strip().lower()
+        if not arg:
+            status = "ON" if STATE["font_enabled"] else "OFF"
+            return await event.edit(
+                f"**Auto-Font:** `{status}` | **Style:** `{STATE['font_style']}` (`{len(ALL_FONT_NAMES)}` styles)\n"
+                f"• **Auto-Reply Font:** `{'ON' if STATE['font_on_autoreply'] else 'OFF'}` (`.fontar on/off`)\n"
+                f"• **Spam Font:** `{'ON' if STATE['font_on_spam'] else 'OFF'}` (`.fontspam on/off`)\n\n"
+                f"Usage: `.font on` | `.font off` | `.font list` | `.font custom` | `.font <style>`"
+            )
+        if arg == "on":
+            STATE["font_enabled"] = True
+            return await event.edit(f"Auto-Font **enabled** (`{STATE['font_style']}`).")
+        if arg == "off":
+            STATE["font_enabled"] = False
+            return await event.edit("Auto-Font **disabled**.")
+        if arg == "list":
+            return await event.edit(f"**Available Fonts ({len(ALL_FONT_NAMES)}):**\n\n{get_font_preview()}")
+        if arg in ALL_FONT_NAMES:
+            STATE["font_style"] = arg
+            STATE["font_enabled"] = True
+            return await event.edit(convert_font(f"Font set to {arg}", arg))
+        await event.edit(f"Unknown font `{arg}`. Send `.font list` to view all {len(ALL_FONT_NAMES)} fonts.")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}setfont\s+(upper|lower)\s+(.+)$"))
+    async def set_custom_font_cmd(event):
+        global CUSTOM_FONT_UPPER, CUSTOM_FONT_LOWER
+        target = event.pattern_match.group(1).lower()
+        chars = event.pattern_match.group(2).strip()
+        if len(chars) != 26:
+            return await event.edit(
+                f"Expected **26** characters for A–Z, but you gave **{len(chars)}**."
+            )
+        if target == "upper":
+            CUSTOM_FONT_UPPER = chars
+        else:
+            CUSTOM_FONT_LOWER = chars
+        FONT_TABLES["custom"] = _build_custom_font_map(CUSTOM_FONT_UPPER, CUSTOM_FONT_LOWER)
+        STATE["font_style"] = "custom"
+        STATE["font_enabled"] = True
+        await event.edit(
+            f"Custom `{target}` font updated (`26/26` chars)!\n"
+            f"Preview: {convert_font('Aditi Userbot', 'custom')}"
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}fontar(?:\s+(on|off))?$"))
+    async def font_autoreply_toggle(event):
+        arg = (event.pattern_match.group(1) or "").lower()
+        if arg in ("on", "off"):
+            STATE["font_on_autoreply"] = arg == "on"
+        return await event.edit(f"Font on Auto-Reply: **`{'ON' if STATE['font_on_autoreply'] else 'OFF'}`**")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}fontspam(?:\s+(on|off))?$"))
+    async def font_spam_toggle(event):
+        arg = (event.pattern_match.group(1) or "").lower()
+        if arg in ("on", "off"):
+            STATE["font_on_spam"] = arg == "on"
+        return await event.edit(f"Font on Spam: **`{'ON' if STATE['font_on_spam'] else 'OFF'}`**")
+
+    # --- INDIVIDUAL .READY REPLY FROM EVERY LOGGED-IN ID (NO USER ID SHOWN) ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}ready$"))
+    async def ready_cmd(event):
+        if not ACTIVE_CLIENTS:
+            return
+
+        chat_id = event.chat_id
+        reply_to_id = event.id
+
+        async def _reply_from_id(info: dict) -> None:
+            c: TelegramClient = info["client"]
+            if not c.is_connected() or (info["task"] and info["task"].done()):
+                return
+            t0 = time.perf_counter()
+            try:
+                await asyncio.wait_for(c(functions.updates.GetStateRequest()), timeout=8)
+                ms = int((time.perf_counter() - t0) * 1000)
+                info["last_heartbeat"] = time.time()
+                msg_text = f"I m ready 𝓐𝓭𝓲𝓽𝓲 BOSS 😈 ({ms} ms)"
+                _mark_pre_styled(msg_text)
+                try:
+                    await c.send_message(chat_id, msg_text, reply_to=reply_to_id)
+                except Exception:
+                    await c.send_message(chat_id, msg_text)
+            except FloodWaitError:
+                pass
+            except Exception:
+                pass
+
+        for info in list(ACTIVE_CLIENTS.values()):
+            asyncio.create_task(_reply_from_id(info))
+
+    # --- MASTER MULTI-ACCOUNT COMMANDS (.accounts, .allspam, .allsspam, .allar, .allstop) ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}accounts$"))
+    async def accounts_cmd(event):
+        if not ACTIVE_CLIENTS:
+            return await event.edit("No logged-in accounts.")
+        lines = [f"**Logged-In Accounts ({len(ACTIVE_CLIENTS)}):**\n"]
+        for i, (uid, info) in enumerate(ACTIVE_CLIENTS.items(), 1):
+            role = "Master" if uid == OWNER_ID else "Linked ID"
+            env_tag = info.get("env_key") or "Runtime Login"
+            status = "Online" if info["client"].is_connected() else "Offline"
+            lines.append(f"`{i}.` `{info['name']}` (`{uid}`) — **{role}** | `{env_tag}` | `{status}`")
+        await event.edit("\n".join(lines))
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}allspam\s+(\d+)\s+(.+)$"))
+    async def all_spam_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can control all accounts.")
+        count = int(event.pattern_match.group(1))
+        styled_text = _apply_font_if_enabled(event.pattern_match.group(2), "font_on_spam")
+        chat_id = event.chat_id
+        await event.delete()
+
+        STATE["spam_active"] = True
+
+        async def _account_loop(c: TelegramClient):
+            for _ in range(count):
+                if not STATE["spam_active"]:
+                    break
+                await _fire_and_ignore_flood(c.send_message(chat_id, styled_text))
+
+        for info in list(ACTIVE_CLIENTS.values()):
+            t = asyncio.create_task(_account_loop(info["client"]))
+            STATE["spam_tasks"].append(t)
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}allsspam\s+(\d+)\s+(.+)$"))
+    async def all_super_spam_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can control all accounts.")
+        count = int(event.pattern_match.group(1))
+        styled_text = _apply_font_if_enabled(event.pattern_match.group(2), "font_on_spam")
+        chat_id = event.chat_id
+        reply_to = event.reply_to_msg_id
+        await event.delete()
+
+        for info in list(ACTIVE_CLIENTS.values()):
+            t = asyncio.create_task(
+                run_super_spam(info["client"], chat_id, styled_text, count, reply_to=reply_to)
+            )
+            STATE["spam_tasks"].append(t)
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}allar(?:\s+(.*))?$"))
+    async def all_autoreply_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can control all accounts.")
+        raw = (event.pattern_match.group(1) or "").strip()
+        replied = await event.get_reply_message()
+
+        if raw.lower() == "stop":
+            STATE["ar_users"].clear()
+            STATE["ar_user_custom"].clear()
+            return await event.edit("Stopped Auto-Reply across **all** logged-in accounts.")
+
+        if not replied:
+            return await event.edit(
+                "Reply to a target user's message with `.allar` (uses saved list) or `.allar <custom text>`."
+            )
+
+        uid = replied.sender_id
+        if not uid or uid in ACTIVE_CLIENTS:
+            return await event.edit("Cannot target one of your own logged-in accounts.")
+
+        if raw:
+            STATE["ar_user_custom"][uid] = raw
+            STATE["ar_users"].add(uid)
+            return await event.edit(
+                f"All `{len(ACTIVE_CLIENTS)}` ID(s) now **Auto-Replying** to `{uid}` with font-styled text:\n`{raw}`"
+            )
+
+        if uid in STATE["ar_users"]:
+            STATE["ar_users"].discard(uid)
+            STATE["ar_user_custom"].pop(uid, None)
+            return await event.edit(f"Stopped Auto-Reply on `{uid}` across all accounts.")
+
+        if not STATE["ar_messages"]:
+            return await event.edit("Auto-reply list is empty. Add texts in `main.py` or `.ar add <text>`.")
+
+        STATE["ar_users"].add(uid)
+        await event.edit(
+            f"All `{len(ACTIVE_CLIENTS)}` ID(s) now **Auto-Replying** to `{uid}` (`{len(STATE['ar_messages'])}` saved texts)."
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}(?:stopspam|allstop)$"))
+    async def stop_spam_cmd(event):
+        _stop_all_spam()
+        await event.edit("All spam tasks across all accounts stopped immediately.")
+
+    # --- INSTANT TARGET AUTO-REPLY (FONT-STYLED + ZERO DELAY) ---
+    @client.on(events.NewMessage(incoming=True))
+    async def instant_auto_reply_listener(event):
+        uid = event.sender_id
+        if not uid or uid == account_id or uid in ACTIVE_CLIENTS:
+            return
+
+        if uid in STATE["ar_users"] or uid in STATE["ar_user_custom"]:
+            reply_text = _next_auto_reply_text(account_id, uid)
+            if reply_text:
+                asyncio.create_task(_fire_and_ignore_flood(event.reply(reply_text)))
+            return
+
+        if STATE["ar_dm_all"] and event.is_private:
+            sender = await event.get_sender()
+            if sender and not getattr(sender, "bot", False):
+                reply_text = _next_auto_reply_text(account_id, uid)
+                if reply_text:
+                    asyncio.create_task(_fire_and_ignore_flood(event.reply(reply_text)))
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}(?:ar|autoreply)(?:\s+(.*))?$"))
+    async def autoreply_cmd(event):
+        raw = (event.pattern_match.group(1) or "").strip()
+        replied = await event.get_reply_message()
+
+        parts = raw.split(maxsplit=1)
+        sub = parts[0].lower() if parts else ""
+        val = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub == "add":
+            if not val and replied:
+                val = (replied.raw_text or "").strip()
+            if not val:
+                return await event.edit("Usage: `.ar add <text>` or reply to a message with `.ar add`.")
+            STATE["ar_messages"].append(val)
+            return await event.edit(f"Added auto-reply `#{len(STATE['ar_messages'])}`:\n`{val}`")
+
+        if replied and sub not in ("del", "list", "mode", "dm", "stop", "clear"):
+            uid = replied.sender_id
+            if not uid or uid == account_id or uid in ACTIVE_CLIENTS:
+                return await event.edit("Cannot target your own account.")
+
+            if raw.lower() == "off":
+                STATE["ar_users"].discard(uid)
+                STATE["ar_user_custom"].pop(uid, None)
+                return await event.edit(f"Auto-Reply **stopped** for `{uid}`.")
+
+            if raw:
+                STATE["ar_user_custom"][uid] = raw
+                STATE["ar_users"].add(uid)
+                return await event.edit(f"Instant Auto-Reply **ON** for `{uid}`.\n**Text:** `{raw}`")
+
+            if uid in STATE["ar_users"]:
+                STATE["ar_users"].discard(uid)
+                STATE["ar_user_custom"].pop(uid, None)
+                return await event.edit(f"Auto-Reply **OFF** for `{uid}`.")
+
+            if not STATE["ar_messages"]:
+                return await event.edit(
+                    "Your auto-reply list is empty. Add text in `main.py` (`AUTO_REPLY_MESSAGES`) "
+                    "or run `.ar add <your text>` first."
+                )
+            STATE["ar_users"].add(uid)
+            return await event.edit(
+                f"Instant Auto-Reply **ON** for `{uid}` (`{len(STATE['ar_messages'])}` saved texts, mode: `{STATE['ar_mode']}`)."
+            )
+
+        if sub == "del" and val.isdigit():
+            idx = int(val) - 1
+            if 0 <= idx < len(STATE["ar_messages"]):
+                removed = STATE["ar_messages"].pop(idx)
+                return await event.edit(f"Removed `#{val}`: `{removed}`")
+            return await event.edit("Invalid message number. Check `.ar list`.")
+
+        if sub == "clear":
+            STATE["ar_messages"].clear()
+            return await event.edit("Cleared all saved auto-reply texts.")
+
+        if sub == "stop":
+            STATE["ar_users"].clear()
+            STATE["ar_user_custom"].clear()
+            STATE["ar_dm_all"] = False
+            return await event.edit("Stopped auto-reply for all targeted users and DMs.")
+
+        if sub == "mode" and val.lower() in ("cycle", "random"):
+            STATE["ar_mode"] = val.lower()
+            return await event.edit(f"Auto-Reply mode set to **`{STATE['ar_mode']}`**.")
+
+        if sub == "dm" and val.lower() in ("on", "off"):
+            STATE["ar_dm_all"] = val.lower() == "on"
+            return await event.edit(f"All-DM Auto-Reply **`{'ON' if STATE['ar_dm_all'] else 'OFF'}`**.")
+
+        if sub == "list" or not sub:
+            lines = [
+                "**Instant Auto-Reply Status**",
+                f"• **Font on Auto-Reply:** `{'ON' if STATE['font_on_autoreply'] else 'OFF'}` (`{STATE['font_style']}`)",
+                f"• **Targeted Users:** `{len(STATE['ar_users'])}` {list(STATE['ar_users']) or ''}",
+                f"• **All DMs:** `{'ON' if STATE['ar_dm_all'] else 'OFF'}` | **Mode:** `{STATE['ar_mode']}`\n",
+                "**Saved Texts:**",
+            ]
+            if STATE["ar_messages"]:
+                for i, msg in enumerate(STATE["ar_messages"], 1):
+                    lines.append(f"`{i}.` {msg}")
+            else:
+                lines.append("_(empty — add in `AUTO_REPLY_MESSAGES` or `.ar add <text>`)_")
+            lines.append(
+                "\n**Usage:** Reply to a user with `.ar` or `.ar <custom text>` | "
+                "`.ar add <text>` | `.ar del <no>` | `.ar stop` | `.allar` (all IDs)"
+            )
+            return await event.edit("\n".join(lines))
+
+        await event.edit("Invalid `.ar` usage. Send `.ar` to view commands.")
+
+    # --- STANDARD & SUPER SPAM SUITE (FONT-STYLED) ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}(?:sspam|superspam)\s+(\d+)\s+(.+)$"))
+    async def super_spam_cmd(event):
+        if STATE["spam_active"]:
+            return await event.edit("A spam task is already running. Send `.stopspam` first.")
+        count = int(event.pattern_match.group(1))
+        styled_text = _apply_font_if_enabled(event.pattern_match.group(2), "font_on_spam")
+        if count <= 0:
+            return await event.edit("Count must be greater than 0.")
+        reply_to = event.reply_to_msg_id
+        await event.delete()
+        t = asyncio.create_task(run_super_spam(client, event.chat_id, styled_text, count, reply_to=reply_to))
+        STATE["spam_tasks"].append(t)
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}rsspam\s+(\d+)$"))
+    async def reply_super_spam_cmd(event):
+        if STATE["spam_active"]:
+            return await event.edit("A spam task is already running. Send `.stopspam` first.")
+        replied = await event.get_reply_message()
+        if not replied:
+            return await event.edit("Reply to a message/media to super-spam it.")
+        count = int(event.pattern_match.group(1))
+        if count <= 0:
+            return await event.edit("Count must be greater than 0.")
+        await event.delete()
+        t = asyncio.create_task(run_super_spam(client, event.chat_id, replied, count))
+        STATE["spam_tasks"].append(t)
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}spamworkers(?:\s+(\d+))?$"))
+    async def spam_workers_cmd(event):
+        val = event.pattern_match.group(1)
+        if not val:
+            return await event.edit(
+                f"**Super Spam Workers:** `{STATE['super_spam_workers']}` (Range: `1–15`)\n"
+                f"Usage: `.spamworkers <number>`"
+            )
+        n = max(1, min(int(val), 15))
+        STATE["super_spam_workers"] = n
+        await event.edit(f"Super Spam parallel workers set to **`{n}`**.")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}spam\s+(\d+)\s+(.+)$"))
+    async def spam_cmd(event):
+        count = int(event.pattern_match.group(1))
+        styled_text = _apply_font_if_enabled(event.pattern_match.group(2), "font_on_spam")
+        await event.delete()
+        STATE["spam_active"] = True
+        try:
+            for _ in range(count):
+                if not STATE["spam_active"]:
+                    break
+                await _fire_and_ignore_flood(client.send_message(event.chat_id, styled_text))
+        finally:
+            STATE["spam_active"] = False
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}dspam\s+(\d+(?:\.\d+)?)\s+(\d+)\s+(.+)$"))
+    async def delay_spam_cmd(event):
+        delay = float(event.pattern_match.group(1))
+        count = int(event.pattern_match.group(2))
+        styled_text = _apply_font_if_enabled(event.pattern_match.group(3), "font_on_spam")
+        await event.delete()
+        STATE["spam_active"] = True
+        try:
+            for _ in range(count):
+                if not STATE["spam_active"]:
+                    break
+                await _fire_and_ignore_flood(client.send_message(event.chat_id, styled_text))
+                await _interruptible_sleep(delay)
+        finally:
+            STATE["spam_active"] = False
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}rspam\s+(\d+)$"))
+    async def reply_spam_cmd(event):
+        replied = await event.get_reply_message()
+        if not replied:
+            return await event.edit("Reply to a message/media to repeat it.")
+        count = int(event.pattern_match.group(1))
+        await event.delete()
+        STATE["spam_active"] = True
+        try:
+            for _ in range(count):
+                if not STATE["spam_active"]:
+                    break
+                await _fire_and_ignore_flood(client.send_message(event.chat_id, replied))
+        finally:
+            STATE["spam_active"] = False
+
+    # --- AUTO-REACT (Global, Per-Chat, Per-User) ---
+    @client.on(events.NewMessage(incoming=True))
+    async def auto_react_listener(event):
+        if event.sender_id == account_id or event.sender_id in ACTIVE_CLIENTS:
+            return
+        emoji = None
+        if event.sender_id in STATE["autoreact_users"]:
+            emoji = STATE["autoreact_users"][event.sender_id]
+        elif event.chat_id in STATE["autoreact_chats"]:
+            emoji = STATE["autoreact_chats"][event.chat_id]
+        elif STATE["autoreact_global"]:
+            emoji = STATE["autoreact_emoji"]
+
+        if emoji:
+            asyncio.create_task(
+                _fire_and_ignore_flood(
+                    client(
+                        functions.messages.SendReactionRequest(
+                            peer=event.chat_id,
+                            msg_id=event.id,
+                            reaction=[types.ReactionEmoji(emoticon=emoji)],
+                        )
+                    )
+                )
+            )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}autoreact(?:\s+(.*))?$"))
+    async def autoreact_cmd(event):
+        parts = (event.pattern_match.group(1) or "").strip().split()
+        if not parts:
+            return await event.edit(
+                f"**Auto-React:** Global `{'ON' if STATE['autoreact_global'] else 'OFF'}` ({STATE['autoreact_emoji']}) | "
+                f"Chats `{len(STATE['autoreact_chats'])}` | Users `{len(STATE['autoreact_users'])}`\n\n"
+                f"Usage: `.autoreact on 🔥` | `.autoreact off` | `.autoreact chat ❤️` | `.autoreact user 😎` (reply)"
+            )
+        sub = parts[0].lower()
+        emoji = parts[1] if len(parts) > 1 else STATE["autoreact_emoji"]
+
+        if sub == "on":
+            STATE["autoreact_global"] = True
+            STATE["autoreact_emoji"] = emoji
+            return await event.edit(f"Global Auto-React **ON** with {emoji}")
+        if sub == "off":
+            STATE["autoreact_global"] = False
+            STATE["autoreact_chats"].clear()
+            STATE["autoreact_users"].clear()
+            return await event.edit("All Auto-React rules **OFF**.")
+        if sub == "chat":
+            if event.chat_id in STATE["autoreact_chats"] and len(parts) == 1:
+                del STATE["autoreact_chats"][event.chat_id]
+                return await event.edit("Chat Auto-React **OFF**.")
+            STATE["autoreact_chats"][event.chat_id] = emoji
+            return await event.edit(f"Chat Auto-React **ON** with {emoji}")
+        if sub == "user":
+            replied = await event.get_reply_message()
+            if not replied:
+                return await event.edit("Reply to a user to toggle user Auto-React.")
+            uid = replied.sender_id
+            if uid in STATE["autoreact_users"] and len(parts) == 1:
+                del STATE["autoreact_users"][uid]
+                return await event.edit(f"User Auto-React **OFF** for `{uid}`.")
+            STATE["autoreact_users"][uid] = emoji
+            return await event.edit(f"User Auto-React **ON** for `{uid}` with {emoji}")
+        await event.edit("Invalid option. Send `.autoreact` for usage.")
+
+    # --- PURGER (.purge all / .purge <no> / reply .purge / .del) ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purge(?:\s+(all|\d+))?$"))
+    async def purge_cmd(event):
+        arg = (event.pattern_match.group(1) or "").lower()
+        chat_id = event.chat_id
+        deleted_total = 0
+
+        if arg == "all":
+            await event.edit("Purging all of your messages in this chat...")
+            batch = []
+            async for msg in client.iter_messages(chat_id, from_user="me"):
+                batch.append(msg.id)
+                if len(batch) >= 100:
+                    await _fire_and_ignore_flood(client.delete_messages(chat_id, batch))
+                    deleted_total += len(batch)
+                    batch.clear()
+            if batch:
+                await _fire_and_ignore_flood(client.delete_messages(chat_id, batch))
+                deleted_total += len(batch)
+            done = await client.send_message(chat_id, f"Purged `{deleted_total}` messages.")
+            await asyncio.sleep(3)
+            return await done.delete()
+
+        if arg.isdigit():
+            count = int(arg)
+            if count <= 0:
+                return await event.edit("Provide a number greater than 0.")
+            msg_ids = [msg.id async for msg in client.iter_messages(chat_id, from_user="me", limit=count + 1)]
+            for i in range(0, len(msg_ids), 100):
+                chunk = msg_ids[i : i + 100]
+                await _fire_and_ignore_flood(client.delete_messages(chat_id, chunk))
+                deleted_total += len(chunk)
+            done = await client.send_message(chat_id, f"Purged `{max(deleted_total - 1, 0)}` messages.")
+            await asyncio.sleep(3)
+            return await done.delete()
+
+        replied = await event.get_reply_message()
+        if not replied:
+            return await event.edit("Usage: `.purge <number>`, `.purge all`, or reply to a message with `.purge`.")
+
+        msg_ids = [msg.id async for msg in client.iter_messages(chat_id, from_user="me", min_id=replied.id - 1)]
+        for i in range(0, len(msg_ids), 100):
+            chunk = msg_ids[i : i + 100]
+            await _fire_and_ignore_flood(client.delete_messages(chat_id, chunk))
+            deleted_total += len(chunk)
+        done = await client.send_message(chat_id, f"Purged `{deleted_total}` messages.")
+        await asyncio.sleep(3)
+        await done.delete()
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}del$"))
+    async def del_single_cmd(event):
+        replied = await event.get_reply_message()
+        ids = [event.id] + ([replied.id] if replied else [])
+        await _fire_and_ignore_flood(client.delete_messages(event.chat_id, ids))
+
+    # --- AFK MODE ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}afk(?:\s+(.*))?$"))
+    async def afk_cmd(event):
+        reason = (event.pattern_match.group(1) or "").strip()
+        STATE["afk_enabled"] = True
+        STATE["afk_reason"] = reason
+        STATE["afk_since"] = time.time()
+        STATE["afk_notified"].clear()
+        await event.edit(f"Going **AFK**.\n**Reason:** `{reason}`" if reason else "Going **AFK**.")
+
+    @client.on(events.NewMessage(incoming=True))
+    async def afk_listener(event):
+        if not STATE["afk_enabled"] or not (event.is_private or event.mentioned):
+            return
+        sender = await event.get_sender()
+        if not sender or getattr(sender, "bot", False) or sender.id in STATE["afk_notified"]:
+            return
+        STATE["afk_notified"].add(sender.id)
+        duration = _format_uptime(time.time() - STATE["afk_since"])
+        reason_line = f"\n**Reason:** {STATE['afk_reason']}" if STATE["afk_reason"] else ""
+        asyncio.create_task(
+            _fire_and_ignore_flood(event.reply(f"I'm currently **AFK** (`{duration}`).{reason_line}"))
+        )
+
+    # --- UTILITIES ---
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}alive$"))
+    async def alive_cmd(event):
+        me = await client.get_me()
+        uptime = _format_uptime(time.time() - STATE["start_time"])
+        await event.edit(
+            f"**{BOT_NAME}** is running.\n\n"
+            f"• **Active ID:** `{me.first_name}` (`{me.id}`)\n"
+            f"• **Total Logged-In IDs:** `{len(ACTIVE_CLIENTS)}`\n"
+            f"• **Developer:** {DEVELOPER}\n"
+            f"• **Uptime:** `{uptime}` | **Auto-Reconnects:** `{STATE['reconnect_count']}`\n"
+            f"• **Font:** `{'ON' if STATE['font_enabled'] else 'OFF'}` (`{STATE['font_style']}` | AR:`{STATE['font_on_autoreply']}` Spam:`{STATE['font_on_spam']}`)\n"
+            f"• **Auto-Reply Targets:** `{len(STATE['ar_users'])}` | **Saved Texts:** `{len(STATE['ar_messages'])}`"
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}ping$"))
+    async def ping_cmd(event):
+        t0 = time.perf_counter()
+        await event.edit("Pinging...")
+        ms = (time.perf_counter() - t0) * 1000
+        await event.edit(f"**Pong!** `{ms:.2f} ms` | Dev: {DEVELOPER}")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}id$"))
+    async def id_cmd(event):
+        replied = await event.get_reply_message()
+        lines = [f"**Chat ID:** `{event.chat_id}`", f"**Your ID:** `{event.sender_id}`"]
+        if replied:
+            lines.append(f"**Replied User ID:** `{replied.sender_id}`")
+            lines.append(f"**Replied Msg ID:** `{replied.id}`")
+        await event.edit("\n".join(lines))
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}info$"))
+    async def info_cmd(event):
+        replied = await event.get_reply_message()
+        user = await replied.get_sender() if replied else await client.get_me()
+        uname = f"@{user.username}" if getattr(user, "username", None) else "None"
+        await event.edit(
+            f"**User Info**\n"
+            f"• **Name:** `{user.first_name or ''} {user.last_name or ''}`\n"
+            f"• **Username:** {uname}\n"
+            f"• **User ID:** `{user.id}`\n"
+            f"• **Bot:** `{getattr(user, 'bot', False)}`"
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}save$"))
+    async def save_cmd(event):
+        replied = await event.get_reply_message()
+        if not replied:
+            return await event.edit("Reply to a message/media to save it to Saved Messages.")
+        await event.delete()
+        if replied.media:
+            path = await client.download_media(replied)
+            await client.send_file("me", path, caption=replied.text or "")
+        else:
+            await client.send_message("me", replied.text or "")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}type\s+(.+)$"))
+    async def type_cmd(event):
+        text = event.pattern_match.group(1)
+        typed = ""
+        for ch in text:
+            typed += ch
+            await _fire_and_ignore_flood(event.edit(typed + "▌"))
+            await asyncio.sleep(0.08)
+        await _fire_and_ignore_flood(event.edit(typed))
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}calc\s+(.+)$"))
+    async def calc_cmd(event):
+        expr = event.pattern_match.group(1).strip()
+        try:
+            await event.edit(f"`{expr}` = **{_safe_eval_math(expr)}**")
+        except Exception:
+            await event.edit("Invalid expression. Example: `.calc (25 * 4) + 10`")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}help$"))
+    async def help_cmd(event):
+        await event.edit(
+            f"**{BOT_NAME} — Command Guide**\n"
+            f"**Developer:** {DEVELOPER}\n\n"
+            f"**Multi-ID Master Control (Owner ID)**\n"
+            f"• `.ready` — Every logged-in ID replies with its live ping\n"
+            f"• `.accounts` — List all logged-in accounts & env slots\n"
+            f"• `.allspam <count> <text>` | `.allsspam <count> <text>`\n"
+            f"• `.allar` (reply) / `.allar <text>` (reply) / `.allar stop`\n"
+            f"• `.allstop` — Stop spam on all accounts\n\n"
+            f"**Fonts (Applies to Text, Auto-Reply & Spam)**\n"
+            f"• `.font on/off/list/custom/<style>`\n"
+            f"• `.setfont upper <26_chars>` | `.setfont lower <26_chars>`\n"
+            f"• `.fontar on/off` | `.fontspam on/off`\n\n"
+            f"**Single-ID Spam & Auto-Reply**\n"
+            f"• `.sspam <count> <text>` | `.rsspam <count>` | `.spamworkers <1-15>`\n"
+            f"• `.spam <count> <text>` | `.dspam <sec> <count> <text>` | `.rspam <count>`\n"
+            f"• `.ar` (reply) | `.ar <text>` (reply) | `.ar add <text>` | `.ar list` | `.ar stop`\n\n"
+            f"**Auto-React, Purge & Utilities**\n"
+            f"• `.autoreact on/off/chat/user [emoji]`\n"
+            f"• `.purge <no>` | `.purge all` | `.purge` (reply) | `.del`\n"
+            f"• `.alive` | `.ping` | `.afk [reason]` | `.id` | `.info` | `.save` | `.type` | `.calc`"
+        )
+
+
+# ==========================================================
+# 6. SELF-HEALING MULTI-ACCOUNT MANAGER & RENDER SERVER
+# ==========================================================
+login_locks: dict[int, asyncio.Lock] = {}
+reconnect_lock = asyncio.Lock()
+
+
+def _collect_env_sessions() -> list[tuple[str, str]]:
+    """
+    Collects all session strings from:
+    - STRING_SESSION
+    - STRING_SESSION_1 .. STRING_SESSION_10
+    - Any additional STRING_SESSION_* environment variable set in Render
+    """
+    ordered_keys = ["STRING_SESSION"] + [f"STRING_SESSION_{i}" for i in range(1, 11)]
+    for k in sorted(os.environ.keys()):
+        if k.startswith("STRING_SESSION") and k not in ordered_keys:
+            ordered_keys.append(k)
+
+    collected: list[tuple[str, str]] = []
+    seen_sessions: set[str] = set()
+
+    for key in ordered_keys:
+        raw_val = os.environ.get(key, "").strip()
+        if not raw_val:
+            continue
+        for item in re.split(r"[\s,]+", raw_val):
+            sess = item.strip()
+            if sess and sess not in seen_sessions:
+                seen_sessions.add(sess)
+                collected.append((key, sess))
+
+    return collected
+
+
+def _next_available_env_slot() -> str:
+    """Finds the next unused STRING_SESSION_X variable name for Render."""
+    used_keys = {info.get("env_key", "") for info in ACTIVE_CLIENTS.values()}
+    if not os.environ.get("STRING_SESSION", "").strip() and "STRING_SESSION" not in used_keys:
+        return "STRING_SESSION"
+    for i in range(1, 50):
+        candidate = f"STRING_SESSION_{i}"
+        if not os.environ.get(candidate, "").strip() and candidate not in used_keys:
+            return candidate
+    return "STRING_SESSION_NEXT"
+
+
+def _build_user_client(session_str: str = "") -> TelegramClient:
+    client = TelegramClient(
+        StringSession(session_str),
+        API_ID,
+        API_HASH,
+        auto_reconnect=True,
+        connection_retries=None,
+        retry_delay=2,
+        timeout=15,
+        request_retries=5,
+        receive_updates=True,
+    )
+    client.flood_sleep_threshold = 0
+    return client
+
+
+async def _remove_account(uid: int) -> None:
+    entry = ACTIVE_CLIENTS.pop(uid, None)
+    if not entry:
+        return
+    task = entry.get("task")
+    c = entry.get("client")
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    if c:
+        try:
+            await asyncio.wait_for(c.disconnect(), timeout=5)
+        except Exception:
+            pass
+
+
+async def register_logged_in_client(
+    client: TelegramClient,
+    session_str: str,
+    env_key: str = "Runtime Login",
+) -> types.User:
+    client.flood_sleep_threshold = 0
+    me = await client.get_me()
+    uid = me.id
+    await _remove_account(uid)
+
+    register_userbot_handlers(client, uid)
+    try:
+        await asyncio.wait_for(client(functions.updates.GetStateRequest()), timeout=10)
+    except Exception:
+        pass
+
+    task = asyncio.create_task(client.run_until_disconnected())
+    ACTIVE_CLIENTS[uid] = {
+        "client": client,
+        "session": session_str,
+        "task": task,
+        "name": me.first_name or str(uid),
+        "env_key": env_key,
+        "last_heartbeat": time.time(),
+    }
+    log.info(
+        "Registered userbot account: %s (%s) via %s | Total active=%s",
+        me.first_name,
+        uid,
+        env_key,
+        len(ACTIVE_CLIENTS),
+    )
+    return me
+
+
+async def rebuild_account_session(bot: TelegramClient, uid: int, reason: str) -> bool:
+    entry = ACTIVE_CLIENTS.get(uid)
+    if not entry or not entry.get("session"):
+        return False
+
+    session_str = entry["session"]
+    env_key = entry.get("env_key", "Runtime Login")
+    async with reconnect_lock:
+        log.warning("Reconnecting account %s (%s)...", uid, reason)
+        await _remove_account(uid)
+        fresh = _build_user_client(session_str)
+        try:
+            await asyncio.wait_for(fresh.connect(), timeout=20)
+            if not await fresh.is_user_authorized():
+                await fresh.disconnect()
+                await bot.send_message(OWNER_ID, f"Account `{uid}` (`{env_key}`) session expired. Run `/login` to re-add it.")
+                return False
+            STATE["reconnect_count"] += 1
+            await register_logged_in_client(fresh, session_str, env_key=env_key)
+            return True
+        except (AuthKeyUnregisteredError, UserDeactivatedBanError):
+            await bot.send_message(OWNER_ID, f"Account `{uid}` (`{env_key}`) session was revoked.")
+            return False
+        except Exception as exc:
+            log.error("Reconnect failed for %s: %s", uid, exc)
+            try:
+                await fresh.disconnect()
+            except Exception:
+                pass
+            return False
+
+
+async def multi_account_watchdog(bot: TelegramClient) -> None:
+    fail_counts: dict[int, int] = {}
+    while True:
+        await asyncio.sleep(45)
+        for uid, info in list(ACTIVE_CLIENTS.items()):
+            c: TelegramClient = info["client"]
+            task: asyncio.Task = info["task"]
+            needs_rebuild = False
+            reason = ""
+
+            if not c.is_connected():
+                needs_rebuild = True
+                reason = "disconnected"
+            elif task is None or task.done():
+                needs_rebuild = True
+                reason = "update loop exited"
+            else:
+                try:
+                    await asyncio.wait_for(c(functions.updates.GetStateRequest()), timeout=15)
+                    info["last_heartbeat"] = time.time()
+                    fail_counts[uid] = 0
+                except (AuthKeyUnregisteredError, UserDeactivatedBanError):
+                    await rebuild_account_session(bot, uid, "session invalidated")
+                    fail_counts.pop(uid, None)
+                    continue
+                except Exception as exc:
+                    fail_counts[uid] = fail_counts.get(uid, 0) + 1
+                    if fail_counts[uid] >= 2:
+                        needs_rebuild = True
+                        reason = f"heartbeat failed ({type(exc).__name__})"
+
+            if needs_rebuild:
+                fail_counts[uid] = 0
+                ok = await rebuild_account_session(bot, uid, reason)
+                if ok:
+                    try:
+                        await bot.send_message(
+                            OWNER_ID,
+                            f"**Auto-Healed:** Account `{uid}` reconnected (`{reason}`).",
+                        )
+                    except Exception:
+                        pass
+
+
+async def self_ping_loop() -> None:
+    if not RENDER_EXTERNAL_URL:
+        return
+    target = f"{RENDER_EXTERNAL_URL}/health"
+    async with ClientSession() as session:
+        while True:
+            await asyncio.sleep(600)
+            try:
+                async with session.get(target, timeout=15):
+                    pass
+            except Exception:
+                pass
+
+
+async def start_health_server() -> web.AppRunner:
+    async def health_handler(_):
+        return web.Response(
+            text=f"{BOT_NAME} | Dev: {DEVELOPER} | Active IDs: {len(ACTIVE_CLIENTS)} | Reconnects: {STATE['reconnect_count']}"
+        )
+
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    app.router.add_get("/health", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    log.info("Fake health server listening on port %s", PORT)
+    return runner
+
+
+async def main() -> None:
+    if not all([API_ID, API_HASH, BOT_TOKEN, OWNER_ID]):
+        raise RuntimeError("Set API_ID, API_HASH, BOT_TOKEN, and OWNER_ID environment variables.")
+
+    await start_health_server()
+
+    bot = TelegramClient(
+        StringSession(),
+        API_ID,
+        API_HASH,
+        auto_reconnect=True,
+        connection_retries=None,
+        retry_delay=2,
+        timeout=15,
+    )
+    await bot.start(bot_token=BOT_TOKEN)
+    log.info("Assistant Bot is online.")
+
+    # Auto-load all configured STRING_SESSION & STRING_SESSION_1..10 env variables
+    env_sessions = _collect_env_sessions()
+    loaded_summary = []
+    for env_key, raw_sess in env_sessions:
+        try:
+            existing = _build_user_client(raw_sess)
+            await existing.connect()
+            if await existing.is_user_authorized():
+                me = await register_logged_in_client(existing, raw_sess, env_key=env_key)
+                loaded_summary.append(f"• `{me.first_name}` (`{me.id}`) ← `{env_key}`")
+            else:
+                await existing.disconnect()
+                log.warning("%s is expired or unauthorized.", env_key)
+        except Exception as exc:
+            log.warning("Failed loading %s: %s", env_key, exc)
+
+    if loaded_summary:
+        try:
+            await bot.send_message(
+                OWNER_ID,
+                f"**{BOT_NAME}** auto-started `{len(loaded_summary)}` ID(s):\n" + "\n".join(loaded_summary),
+            )
+        except Exception:
+            pass
+
+    asyncio.create_task(multi_account_watchdog(bot))
+    asyncio.create_task(self_ping_loop())
+
+    def can_login(sender_id: int) -> bool:
+        return sender_id == OWNER_ID or ALLOW_MULTI_LOGIN
+
+    def is_owner(sender_id: int) -> bool:
+        return sender_id == OWNER_ID
+
+    @bot.on(events.NewMessage(pattern=r"^/start$"))
+    async def start_handler(event):
+        if not can_login(event.sender_id):
+            return await event.reply("Unauthorized.")
+        await event.reply(
+            f"**{BOT_NAME} — Multi-Account Assistant**\n"
+            f"**Developer:** {DEVELOPER}\n"
+            f"**Active Logged-In IDs:** `{len(ACTIVE_CLIENTS)}`\n\n"
+            f"• `/login` — Log in an account (supports multiple IDs)\n"
+            f"• `/accounts` — View all connected IDs & their env variable slots\n"
+            f"• `/reconnect` — Force-refresh all connected sockets\n"
+            f"• `/logout <user_id>` — Disconnect & log out a specific ID"
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^/accounts$"))
+    async def bot_accounts_handler(event):
+        if not is_owner(event.sender_id):
+            return await event.reply("Only the Master Owner can inspect all connected IDs.")
+        if not ACTIVE_CLIENTS:
+            return await event.reply("No accounts logged in yet. Send `/login`.")
+        lines = [f"**Connected Accounts ({len(ACTIVE_CLIENTS)}):**\n"]
+        for uid, info in ACTIVE_CLIENTS.items():
+            lines.append(f"• `{info['name']}` — `{uid}` (`{info.get('env_key', 'Runtime')}`)")
+        await event.reply("\n".join(lines))
+
+    @bot.on(events.NewMessage(pattern=r"^/reconnect$"))
+    async def bot_reconnect_handler(event):
+        if not is_owner(event.sender_id):
+            return
+        if not ACTIVE_CLIENTS:
+            return await event.reply("No accounts in memory. Send `/login` first.")
+        msg = await event.reply(f"Rebuilding `{len(ACTIVE_CLIENTS)}` connection(s)...")
+        ok_count = 0
+        for uid in list(ACTIVE_CLIENTS.keys()):
+            if await rebuild_account_session(bot, uid, "manual /reconnect"):
+                ok_count += 1
+        await msg.edit(f"Reconnected `{ok_count}/{len(ACTIVE_CLIENTS)}` account(s).")
+
+    @bot.on(events.NewMessage(pattern=r"^/logout(?:\s+(\d+))?$"))
+    async def bot_logout_handler(event):
+        if not is_owner(event.sender_id):
+            return
+        arg = event.pattern_match.group(1)
+        if not arg:
+            return await event.reply("Usage: `/logout <user_id>` (see `/accounts` for IDs).")
+        uid = int(arg)
+        entry = ACTIVE_CLIENTS.get(uid)
+        if not entry:
+            return await event.reply(f"Account `{uid}` is not logged in.")
+        try:
+            await entry["client"].log_out()
+        except Exception:
+            pass
+        await _remove_account(uid)
+        await event.reply(f"Logged out and removed `{uid}`.")
+
+    @bot.on(events.NewMessage(pattern=r"^/login$"))
+    async def login_handler(event):
+        if not can_login(event.sender_id):
+            return await event.reply("Unauthorized.")
+        lock = login_locks.setdefault(event.sender_id, asyncio.Lock())
+        if lock.locked():
+            return await event.reply("You already have a login in progress.")
+
+        async with lock:
+            temp_client = _build_user_client()
+            await temp_client.connect()
+
+            try:
+                async with bot.conversation(event.chat_id, timeout=180) as conv:
+                    await conv.send_message(
+                        "Send the **phone number** with country code (e.g., `+919876543210`).\n"
+                        "Send `/cancel` anytime to abort."
+                    )
+                    phone = (await conv.get_response()).raw_text.strip()
+                    if phone.lower() == "/cancel":
+                        await temp_client.disconnect()
+                        return await conv.send_message("Login cancelled.")
+
+                    try:
+                        sent_code = await temp_client.send_code_request(phone)
+                    except PhoneNumberInvalidError:
+                        await temp_client.disconnect()
+                        return await conv.send_message("Invalid phone number. Run `/login` again.")
+
+                    await conv.send_message("Enter the **OTP code** with spaces between digits (e.g., `1 2 3 4 5`):")
+                    raw_code = (await conv.get_response()).raw_text.strip()
+                    if raw_code.lower() == "/cancel":
+                        await temp_client.disconnect()
+                        return await conv.send_message("Login cancelled.")
+
+                    code = raw_code.replace(" ", "").replace("-", "")
+                    try:
+                        await temp_client.sign_in(phone=phone, code=code, phone_code_hash=sent_code.phone_code_hash)
+                    except SessionPasswordNeededError:
+                        await conv.send_message("Send the **2FA password**:")
+                        pwd = (await conv.get_response()).raw_text.strip()
+                        if pwd.lower() == "/cancel":
+                            await temp_client.disconnect()
+                            return await conv.send_message("Login cancelled.")
+                        await temp_client.sign_in(password=pwd)
+                    except (PhoneCodeInvalidError, PhoneCodeExpiredError):
+                        await temp_client.disconnect()
+                        return await conv.send_message("Invalid or expired OTP. Run `/login` again.")
+
+                    session_str = temp_client.session.save()
+                    suggested_env = _next_available_env_slot()
+                    me = await register_logged_in_client(temp_client, session_str, env_key=suggested_env)
+                    await conv.send_message(
+                        f"**Login Successful!** `{me.first_name}` (`{me.id}`) is now active.\n"
+                        f"**Total Connected IDs:** `{len(ACTIVE_CLIENTS)}`\n"
+                        f"Send `.ready` in any chat to see every ID reply live."
+                    )
+                    await bot.send_message(
+                        OWNER_ID,
+                        f"Save this in Render **Environment Variables** as **`{suggested_env}`** so `{me.first_name}` never needs to re-login:",
+                    )
+                    await bot.send_message(OWNER_ID, f"`{session_str}`")
+            except asyncio.TimeoutError:
+                await temp_client.disconnect()
+                await event.reply("Login timed out. Run `/login` again.")
+            except Exception as exc:
+                await temp_client.disconnect()
+                await event.reply(f"Login failed: `{exc}`")
+
+    await bot.run_until_disconnected()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
