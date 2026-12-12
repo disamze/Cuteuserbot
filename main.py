@@ -470,7 +470,163 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
 
     def is_master() -> bool:
         return account_id == OWNER_ID
+        # --- INVITE & MULTI-ID JOIN (.invite, .inviteids, .alljoin) ---
+    from telethon.errors import (
+        ChatAdminRequiredError,
+        InviteHashExpiredError,
+        UserAlreadyParticipantError,
+        UserPrivacyRestrictedError,
+    )
 
+    async def _add_user_to_current_chat(inviter: TelegramClient, chat, target_user) -> str:
+        """Adds a single user entity to a basic group or supergroup/channel."""
+        try:
+            if isinstance(chat, types.Channel):
+                await inviter(functions.channels.InviteToChannelRequest(channel=chat, users=[target_user]))
+            elif isinstance(chat, types.Chat):
+                await inviter(
+                    functions.messages.AddChatUserRequest(
+                        chat_id=chat.id,
+                        user_id=target_user,
+                        fwd_limit=50,
+                    )
+                )
+            else:
+                return "This command only works inside groups or channels."
+            return "ADDED"
+        except UserAlreadyParticipantError:
+            return "ALREADY_IN"
+        except UserPrivacyRestrictedError:
+            return "PRIVACY_BLOCKED"
+        except ChatAdminRequiredError:
+            return "NO_PERMISSION"
+        except FloodWaitError as fw:
+            return f"FLOODWAIT_{fw.seconds}S"
+        except Exception as exc:
+            return f"ERROR: {type(exc).__name__}"
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}invite(?:\s+(.+))?$"))
+    async def invite_user_cmd(event):
+        if event.is_private:
+            return await event.edit("Run `.invite` inside a group or channel.")
+
+        arg = (event.pattern_match.group(1) or "").strip()
+        replied = await event.get_reply_message()
+        chat = await event.get_chat()
+
+        # Resolve target user from argument (@username or numeric ID) or replied message
+        target = None
+        if arg:
+            lookup = int(arg) if arg.isdigit() else arg
+            try:
+                target = await client.get_input_entity(lookup)
+            except Exception:
+                return await event.edit(f"Could not find user `{arg}`.")
+        elif replied and replied.sender_id:
+            try:
+                target = await client.get_input_entity(replied.sender_id)
+            except Exception:
+                return await event.edit("Could not resolve the replied user.")
+        else:
+            return await event.edit("Usage: `.invite @username`, `.invite <user_id>`, or reply to a user with `.invite`.")
+
+        await event.edit("Inviting user...")
+        res = await _add_user_to_current_chat(client, chat, target)
+        if res == "ADDED":
+            await event.edit("User **invited** successfully.")
+        elif res == "ALREADY_IN":
+            await event.edit("User is **already** in this chat.")
+        elif res == "PRIVACY_BLOCKED":
+            await event.edit("Cannot invite: user's Telegram privacy settings restrict group invites.")
+        elif res == "NO_PERMISSION":
+            await event.edit("Cannot invite: you don't have permission to add members here.")
+        else:
+            await event.edit(f"Invite failed (`{res}`).")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}inviteids$"))
+    async def invite_all_logged_ids_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can invite all linked accounts.")
+        if event.is_private:
+            return await event.edit("Run `.inviteids` inside a group or channel.")
+
+        other_ids = [uid for uid in ACTIVE_CLIENTS if uid != account_id]
+        if not other_ids:
+            return await event.edit("No other logged-in IDs found to invite.")
+
+        chat = await event.get_chat()
+        await event.edit(f"Inviting `{len(other_ids)}` linked ID(s) into this chat...")
+
+        added, already, failed = 0, 0, 0
+        for uid in other_ids:
+            try:
+                target = await client.get_input_entity(uid)
+            except Exception:
+                # Fallback: fetch username via that account's own client if not cached locally
+                try:
+                    other_me = await ACTIVE_CLIENTS[uid]["client"].get_me()
+                    if getattr(other_me, "username", None):
+                        target = await client.get_input_entity(other_me.username)
+                    else:
+                        failed += 1
+                        continue
+                except Exception:
+                    failed += 1
+                    continue
+
+            status = await _add_user_to_current_chat(client, chat, target)
+            if status == "ADDED":
+                added += 1
+            elif status == "ALREADY_IN":
+                already += 1
+            else:
+                failed += 1
+
+        await event.edit(
+            f"**Multi-ID Invite Complete**\n"
+            f"• **Added:** `{added}`\n"
+            f"• **Already Member:** `{already}`\n"
+            f"• **Failed / Privacy Blocked:** `{failed}` (use `.alljoin <invite_link>` if blocked)"
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}alljoin\s+(.+)$"))
+    async def all_accounts_join_cmd(event):
+        if not is_master():
+            return await event.edit("Only the Master ID can make all accounts join a chat.")
+
+        target_link = event.pattern_match.group(1).strip()
+        invite_match = re.search(r"(?:t\.me/\+|t\.me/joinchat/)([A-Za-z0-9_-]+)", target_link)
+
+        await event.edit(f"Joining `{len(ACTIVE_CLIENTS)}` logged-in ID(s)...")
+
+        async def _join_one(c: TelegramClient) -> str:
+            try:
+                if invite_match:
+                    await c(functions.messages.ImportChatInviteRequest(invite_match.group(1)))
+                else:
+                    clean = target_link.replace("https://t.me/", "").replace("http://t.me/", "").strip("/")
+                    await c(functions.channels.JoinChannelRequest(clean))
+                return "JOINED"
+            except UserAlreadyParticipantError:
+                return "ALREADY"
+            except InviteHashExpiredError:
+                return "EXPIRED"
+            except FloodWaitError:
+                return "FLOOD"
+            except Exception:
+                return "FAILED"
+
+        results = await asyncio.gather(*(_join_one(info["client"]) for info in list(ACTIVE_CLIENTS.values())))
+        joined = results.count("JOINED")
+        already = results.count("ALREADY")
+        failed = len(results) - joined - already
+
+        await event.edit(
+            f"**Multi-ID Join Complete**\n"
+            f"• **Joined:** `{joined}`\n"
+            f"• **Already In:** `{already}`\n"
+            f"• **Failed / Expired:** `{failed}`"
+        )
     # --- AUTO-FONT (NORMAL TEXT) & AFK RESET ---
     @client.on(events.NewMessage(outgoing=True))
     async def auto_font_and_afk_reset(event):
