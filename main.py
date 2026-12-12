@@ -2008,7 +2008,8 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
             f"• **Already In:** `{already}`\n"
             f"• **Failed / Expired:** `{failed}`"
         )
-        @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purgeid(?:\s+(all|\d+))?$"))
+        
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purgeid(?:\s+(all|\d+))?$"))
     
     # --- AUTO-FONT (NORMAL TEXT) & AFK RESET ---
     @client.on(events.NewMessage(outgoing=True))
