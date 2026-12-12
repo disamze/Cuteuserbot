@@ -470,7 +470,7 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
 
     def is_master() -> bool:
         return account_id == OWNER_ID
-        # --- INVITE & MULTI-ID JOIN (.invite, .inviteids, .alljoin) ---
+            # --- INVITE & MULTI-ID JOIN (.invite, .inviteids, .alljoin) ---
     from telethon.errors import (
         ChatAdminRequiredError,
         InviteHashExpiredError,
@@ -492,7 +492,7 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
                     )
                 )
             else:
-                return "This command only works inside groups or channels."
+                return "NOT_A_GROUP"
             return "ADDED"
         except UserAlreadyParticipantError:
             return "ALREADY_IN"
@@ -503,7 +503,41 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
         except FloodWaitError as fw:
             return f"FLOODWAIT_{fw.seconds}S"
         except Exception as exc:
-            return f"ERROR: {type(exc).__name__}"
+            return f"ERROR_{type(exc).__name__}"
+
+    async def _resolve_linked_account(inviter: TelegramClient, target_uid: int):
+        """Resolves a linked account's InputUser via cache, @username, or phone contact sync."""
+        try:
+            return await inviter.get_input_entity(target_uid)
+        except Exception:
+            pass
+
+        entry = ACTIVE_CLIENTS.get(target_uid)
+        if not entry:
+            return None
+
+        try:
+            other_me = await entry["client"].get_me()
+            if getattr(other_me, "username", None):
+                return await inviter.get_input_entity(other_me.username)
+            if getattr(other_me, "phone", None):
+                imported = await inviter(
+                    functions.contacts.ImportContactsRequest(
+                        contacts=[
+                            types.InputPhoneContact(
+                                client_id=random.randrange(-2**63, 2**63),
+                                phone=f"+{other_me.phone.lstrip('+')}",
+                                first_name=other_me.first_name or "ID",
+                                last_name="",
+                            )
+                        ]
+                    )
+                )
+                if imported.users:
+                    return await inviter.get_input_entity(imported.users[0].id)
+        except Exception:
+            pass
+        return None
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}invite(?:\s+(.+))?$"))
     async def invite_user_cmd(event):
@@ -514,7 +548,6 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
         replied = await event.get_reply_message()
         chat = await event.get_chat()
 
-        # Resolve target user from argument (@username or numeric ID) or replied message
         target = None
         if arg:
             lookup = int(arg) if arg.isdigit() else arg
@@ -552,41 +585,72 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
 
         other_ids = [uid for uid in ACTIVE_CLIENTS if uid != account_id]
         if not other_ids:
-            return await event.edit("No other logged-in IDs found to invite.")
+            return await event.edit(
+                "No other logged-in IDs found in memory (`1` total active). Check `.accounts`."
+            )
 
         chat = await event.get_chat()
-        await event.edit(f"Inviting `{len(other_ids)}` linked ID(s) into this chat...")
+        await event.edit(f"Adding `{len(other_ids)}` linked ID(s) into this chat...")
 
-        added, already, failed = 0, 0, 0
+        pending_link_join: list[int] = []
+        report_lines: list[str] = []
+
+        # Step 1: Try direct invite for every linked ID
         for uid in other_ids:
-            try:
-                target = await client.get_input_entity(uid)
-            except Exception:
-                # Fallback: fetch username via that account's own client if not cached locally
-                try:
-                    other_me = await ACTIVE_CLIENTS[uid]["client"].get_me()
-                    if getattr(other_me, "username", None):
-                        target = await client.get_input_entity(other_me.username)
-                    else:
-                        failed += 1
-                        continue
-                except Exception:
-                    failed += 1
-                    continue
+            name = ACTIVE_CLIENTS[uid]["name"]
+            target = await _resolve_linked_account(client, uid)
+            if not target:
+                pending_link_join.append(uid)
+                continue
 
             status = await _add_user_to_current_chat(client, chat, target)
-            if status == "ADDED":
-                added += 1
-            elif status == "ALREADY_IN":
-                already += 1
+            if status in ("ADDED", "ALREADY_IN"):
+                report_lines.append(f"• `{name}` — **{status}**")
             else:
-                failed += 1
+                pending_link_join.append(uid)
+            await asyncio.sleep(0.4)
+
+        # Step 2: Auto-fallback via exported invite link for uncached / privacy-restricted IDs
+        if pending_link_join:
+            invite_hash = None
+            public_username = getattr(chat, "username", None)
+            if not public_username:
+                try:
+                    exported = await client(functions.messages.ExportChatInviteRequest(peer=chat))
+                    link = getattr(exported, "link", "")
+                    m = re.search(r"(?:t\.me/\+|t\.me/joinchat/)([A-Za-z0-9_-]+)", link)
+                    if m:
+                        invite_hash = m.group(1)
+                except Exception:
+                    pass
+
+            for uid in pending_link_join:
+                info = ACTIVE_CLIENTS.get(uid)
+                if not info:
+                    continue
+                name = info["name"]
+                other_c: TelegramClient = info["client"]
+                try:
+                    if public_username:
+                        await other_c(functions.channels.JoinChannelRequest(public_username))
+                        report_lines.append(f"• `{name}` — **JOINED_PUBLIC**")
+                    elif invite_hash:
+                        await other_c(functions.messages.ImportChatInviteRequest(invite_hash))
+                        report_lines.append(f"• `{name}` — **JOINED_VIA_LINK**")
+                    else:
+                        report_lines.append(
+                            f"• `{name}` — **FAILED** (Set a `@username` on this ID or make Master admin to export invite link)"
+                        )
+                except UserAlreadyParticipantError:
+                    report_lines.append(f"• `{name}` — **ALREADY_IN**")
+                except FloodWaitError as fw:
+                    report_lines.append(f"• `{name}` — **FLOODWAIT ({fw.seconds}s)**")
+                except Exception as exc:
+                    report_lines.append(f"• `{name}` — **FAILED ({type(exc).__name__})**")
+                await asyncio.sleep(0.4)
 
         await event.edit(
-            f"**Multi-ID Invite Complete**\n"
-            f"• **Added:** `{added}`\n"
-            f"• **Already Member:** `{already}`\n"
-            f"• **Failed / Privacy Blocked:** `{failed}` (use `.alljoin <invite_link>` if blocked)"
+            f"**Multi-ID Invite Report ({len(other_ids)} Linked IDs)**\n\n" + "\n".join(report_lines)
         )
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}alljoin\s+(.+)$"))
