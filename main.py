@@ -2590,7 +2590,7 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
         replied = await event.get_reply_message()
         ids = [event.id] + ([replied.id] if replied else [])
         await _fire_and_ignore_flood(client.delete_messages(event.chat_id, ids))
-        @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purgeid(?:\s+(all|\d+))?$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}purgeid(?:\s+(all|\d+))?$"))
     async def purge_all_ids_cmd(event):
         if not is_master():
             return await event.edit("Only the Master ID can purge across all logged-in accounts.")
