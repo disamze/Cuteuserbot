@@ -58,7 +58,7 @@ CMD_PREFIX = "."
 # YOUR CUSTOM FONT CHARACTERS (26 letters A-Z)
 # ----------------------------------------------------------
 CUSTOM_FONT_LOWER = "abcdefghijklmnopqrstuvwxyz"
-CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺᑌꪊꪜꪝ乄Ⴤ乙"
+CUSTOM_FONT_UPPER = "ꫝ𝕭ℭ𝕯乇ꘘᎶ卄ɪℑӃレℳƝøᎮ𝕼𐍂ꢺƬᑌꪊꪜꪝ乄Ⴤ乙"
 
 # ----------------------------------------------------------
 # DIRECT AUTO-REPLY TEXTS (No trigger words needed)
