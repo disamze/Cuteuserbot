@@ -50,8 +50,8 @@ STRING_SESSION_10 = os.environ.get("STRING_SESSION_10", "")
 # Set True so your alternate IDs / other users can also log in via /login
 ALLOW_MULTI_LOGIN: bool = True
 
-DEVELOPER = "𝓐𝓭𝓲𝓽𝓲"
-BOT_NAME = "𝓐𝓭𝓲𝓽𝓲 𝓤𝓼𝓮𝓻𝓫𝓸𝓽"
+DEVELOPER = "𝓢𝓱𝓲𝓿𝓪𝓶"
+BOT_NAME = "𝓢𝓱𝓲𝓿𝓪𝓶 𝓤𝓼𝓮𝓻𝓫𝓸𝓽"
 CMD_PREFIX = "."
 
 # ----------------------------------------------------------
@@ -2048,7 +2048,7 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
         arg = (event.pattern_match.group(1) or "").strip().lower()
         if not arg:
             status = "ON" if STATE["font_enabled"] else "OFF"
-            sample = convert_font("Aditi", STATE["font_style"])
+            sample = convert_font("Shivam", STATE["font_style"])
             return await event.edit(
                 f"**Auto-Font:** `{status}` | **Style:** `{STATE['font_style']}` (`{sample}`)\n"
                 f"• **Auto-Reply Font:** `{'ON' if STATE['font_on_autoreply'] else 'OFF'}` (`.fontar on/off`)\n"
@@ -2127,7 +2127,7 @@ def register_userbot_handlers(client: TelegramClient, account_id: int) -> None:
                 await asyncio.wait_for(c(functions.updates.GetStateRequest()), timeout=8)
                 ms = int((time.perf_counter() - t0) * 1000)
                 info["last_heartbeat"] = time.time()
-                msg_text = f"I m ready 𝓐𝓭𝓲𝓽𝓲 BOSS 😈 ({ms} ms)"
+                msg_text = f"I m ready to 𓆩ꘘᏌϾ𝐾𓆪 them, 𝓢𝓱𝓲𝓿𝓪𝓶 BOSS 😈 ({ms} ms)"
                 _mark_pre_styled(msg_text)
                 try:
                     await c.send_message(chat_id, msg_text, reply_to=reply_to_id)
