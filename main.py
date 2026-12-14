@@ -1392,7 +1392,7 @@ AUTO_REPLY_MESSAGES: list[str] = [
 AUTO_REPLY_MODE: str = "cycle"
 
 # Default parallel workers for .sspam / .rsspam (1–15)
-DEFAULT_SUPER_SPAM_WORKERS: int = 6
+DEFAULT_SUPER_SPAM_WORKERS: int = 15
 
 # ==========================================================
 # 2. UNICODE FONT ENGINE (CUSTOM + 20 BUILT-IN STYLES)
